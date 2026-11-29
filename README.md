@@ -1,6 +1,6 @@
 # Nền tảng XDR và EDR
 
-XDR là API và dashboard giám sát, tiếp nhận sự kiện, tạo cảnh báo và gom cảnh báo thành incident. EDR là agent chạy trên Windows, đọc sự kiện Sysmon rồi gửi theo lô về XDR.
+XDR là API và dashboard giám sát, tiếp nhận sự kiện, tạo cảnh báo và gom cảnh báo thành incident. EDR hỗ trợ agent Windows đọc Sysmon và agent Ubuntu/Linux đọc auditd, auth log cùng Apache logs rồi gửi theo lô về XDR.
 
 > Đây là prototype phục vụ học tập/lab. API hiện dùng HTTP; không mở trực tiếp ra Internet. Khi triển khai ngoài mạng tin cậy, hãy dùng VPN hoặc reverse proxy có HTTPS, giới hạn nguồn truy cập và bảo vệ các khóa.
 
@@ -9,14 +9,14 @@ XDR là API và dashboard giám sát, tiếp nhận sự kiện, tạo cảnh b�
 - `backend/`: API FastAPI, xác thực, tiếp nhận sự kiện, phát hiện và lưu SQLite.
 - `frontend/xdr-dashboard/`: dashboard được backend phục vụ tại `/dashboard/`.
 - `rules/`: luật phát hiện và dữ liệu IOC mẫu.
-- `EDR/` (thư mục dự án riêng): agent Windows đọc Sysmon và gửi sự kiện đến XDR.
+- `EDR/` (thư mục dự án riêng): agent Windows/Linux thu thập telemetry endpoint và gửi sự kiện đến XDR.
 - `tests/`: kiểm thử backend.
 
 ## Luồng triển khai
 
 1. Chạy XDR trên Ubuntu Server.
 2. Tạo tài khoản quản trị và một khóa agent dùng chung.
-3. Cài Sysmon và chạy EDR trên máy Windows; cấu hình URL XDR và cùng khóa agent đó.
+3. Chạy EDR trên máy Windows có Sysmon hoặc Ubuntu/Linux; cấu hình URL XDR và khóa agent.
 4. Đăng nhập dashboard để xem sự kiện, host, cảnh báo và incident.
 
 Ví dụ bên dưới giả sử Ubuntu và Windows kết nối được với nhau qua LAN hoặc VPN. Thay `192.168.1.10` bằng địa chỉ IP có thể truy cập được của Ubuntu Server.
@@ -196,7 +196,7 @@ Sau khi đăng nhập, API dùng bearer session token; dashboard tự xử lý �
 
 ## 4. Sự kiện, cảnh báo và API
 
-- EDR gửi batch tới `POST /api/events/batch`. XDR chuẩn hóa và lưu sự kiện; Sysmon record đã nhận trước đó được nhận diện là trùng.
+- EDR gửi batch tới `POST /api/events/batch`. XDR nhận `source=sysmon` hoặc `source=linux`, chuẩn hóa cả hai vào inventory `source=edr`, giữ loại collector trong `raw.source` và nhận diện record đã xử lý để tránh lưu trùng.
 - Event khớp `rules/detection_rules.json` (rule) hoặc `rules/ioc.json` (IP, domain, hash) mới tạo cảnh báo ngay. Rule hỗ trợ điều kiện trên trường lồng nhau trong `raw` (ví dụ `data.CommandLine`) với `equals`, `contains`, `contains_any`, `endswith`, `endswith_any`, `startswith_any`, `regex`, `exists` và `lte` (không phân biệt hoa thường). Các rule mẫu phát hiện hành vi Sysmon như PowerShell mã hóa/tải nội dung, truy cập LSASS, persistence và discovery. Sự kiện thông thường vẫn được lưu dù không khớp rule.
 - AI chấm điểm hành vi theo từng host trong cửa sổ 5 phút (xem mục 4.1).
 - Dashboard hiển thị sự kiện, host, cảnh báo và incident tại `/dashboard/`.
@@ -211,13 +211,13 @@ Các vai trò dashboard:
 | `analyst` | Xem sự kiện; xem và cập nhật cảnh báo/incident. |
 | `viewer` | Chỉ đọc sự kiện, cảnh báo, incident và host. |
 
-Collector EDR chỉ nhận event Sysmon có ID/type khớp, `data` dạng object và `record_id`; request tối đa 2 MiB, batch tối đa 500 event. Có thể cấu hình khóa riêng bằng `XDR_AGENT_KEYS` dạng JSON, ví dụ `{"DESKTOP-01":"secret"}`; khóa map được ưu tiên hơn biến dùng chung cũ `XDR_AGENT_KEY`.
+Collector EDR xác thực khóa agent và yêu cầu event có `event_type`, `data` dạng object và `record_id`; `computer` nếu thiếu sẽ mặc định bằng agent ID. Sysmon event còn phải có ID/type khớp; Linux event dùng loại event tùy biến như `web_access` hoặc `file_activity`. Request tối đa 2 MiB, batch tối đa 500 event. Có thể cấu hình khóa riêng bằng `XDR_AGENT_KEYS` dạng JSON, ví dụ `{"DESKTOP-01":"secret"}`; khóa map được ưu tiên hơn biến dùng chung cũ `XDR_AGENT_KEY`.
 
 Rule Suricata chỉ tạo alert cho event có `alert.signature` và severity 1 hoặc 2. Wazuh tạo alert burst khi có 5 event `authentication_failure` từ cùng host trong 5 phút. IOC trong `rules/ioc.json` được dò trên raw event: IP hỗ trợ CIDR, domain khớp chính xác hoặc subdomain, hash khớp SHA-256/SHA-1/MD5.
 
 Wazuh và Suricata cũng có endpoint tiếp nhận riêng tại `/api/collectors/wazuh/events` và `/api/collectors/suricata/events`. Khóa của mỗi collector được cấu hình độc lập bằng `XDR_WAZUH_INGEST_KEY` và `XDR_SURICATA_INGEST_KEY`.
 
-> Endpoint response phát lệnh tới EDR agent Windows sau khi admin khác người tạo phê duyệt. Agent cần chạy bằng quyền Administrator. Có thể dừng process, chặn IP bằng Windows Firewall, cô lập host (giữ kết nối outbound tới XDR) và khôi phục firewall bằng yêu cầu riêng. Chỉ thử trong VM/lab; API và agent cần kết nối HTTPS/VPN ngoài lab.
+> Endpoint response phát lệnh tới EDR agent sau khi admin khác người tạo phê duyệt. Agent Windows cần quyền Administrator; Ubuntu cần root và nftables cho thao tác firewall. Ubuntu hỗ trợ dừng process, chặn IP bằng nftables và cô lập/khôi phục host qua bảng firewall riêng. Cấu hình `response.linux.isolation_allowlist` với IP/CIDR quản trị trước khi cô lập; thao tác này làm gián đoạn traffic khác. Chỉ thử trong VM/lab; API và agent cần kết nối HTTPS/VPN ngoài lab.
 
 ## 4.1. AI phát hiện và nhận diện kịch bản tấn công
 
@@ -310,7 +310,7 @@ Biến môi trường: `XDR_AI_ENABLED` (`1`), `XDR_AI_MODEL_PATH`, `XDR_AI_SCEN
 | Không mở được dashboard/API từ Windows | Kiểm tra IP Ubuntu, kết nối LAN/VPN, trạng thái container/service và firewall TCP `8000`. |
 | Agent báo HTTP `401` | `agent.agent_id` không có trong `XDR_AGENT_KEYS`, hoặc khóa agent không khớp; nếu dùng khóa cũ, kiểm tra `XDR_AGENT_KEY`. |
 | Agent báo HTTP `503` | XDR chưa được cấu hình `XDR_AGENT_KEYS` hoặc khóa dùng chung `XDR_AGENT_KEY`; khởi động lại sau khi đặt biến. |
-| Không thấy event | Xác nhận Sysmon đang chạy và có event mới trong kênh Operational; xem log agent và kiểm tra URL. |
+| Không thấy event | Windows: xác nhận Sysmon có event mới. Ubuntu: kiểm tra quyền đọc audit/auth/Apache logs và các đường dẫn trong config. Xem log agent và kiểm tra URL. |
 | XDR dừng khi SSH ngắt | Chạy XDR bằng Docker Compose hoặc cấu hình native backend thành service `systemd`. |
 | Mất kết nối tạm thời | EDR thử gửi lại; batch không gửi được được lưu trong `spool.jsonl` để thử gửi lại sau. |
 

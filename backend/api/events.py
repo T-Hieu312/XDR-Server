@@ -89,33 +89,41 @@ async def ingest_edr_batch(
         if not isinstance(raw_event, dict):
             raise HTTPException(status_code=422, detail="Every EDR event must be a JSON object")
         event_source = raw_event.get("source")
-        if event_source != "sysmon":
-            raise HTTPException(status_code=422, detail="EDR events must have source=sysmon")
         event_type = raw_event.get("event_type")
-        sysmon_event_id = raw_event.get("sysmon_event_id")
-        if sysmon_event_id is None and event_type in SYSMON_TYPE_IDS:
-            # Older agents omitted the numeric ID; infer it for the supported event types.
-            sysmon_event_id = SYSMON_TYPE_IDS[event_type]
-        if isinstance(sysmon_event_id, bool) or not isinstance(sysmon_event_id, int) or not 1 <= sysmon_event_id <= 65535:
-            raise HTTPException(status_code=422, detail="sysmon_event_id must be an integer from 1 to 65535")
-        expected_type = SYSMON_EVENT_TYPES.get(sysmon_event_id, f"sysmon_{sysmon_event_id}")
-        if event_type != expected_type:
-            raise HTTPException(status_code=422, detail="event_type does not match sysmon_event_id")
+        sysmon_event_id = None
+        if event_source == "sysmon":
+            sysmon_event_id = raw_event.get("sysmon_event_id")
+            if sysmon_event_id is None and event_type in SYSMON_TYPE_IDS:
+                # Older agents omitted the numeric ID; infer it for the supported event types.
+                sysmon_event_id = SYSMON_TYPE_IDS[event_type]
+            if isinstance(sysmon_event_id, bool) or not isinstance(sysmon_event_id, int) or not 1 <= sysmon_event_id <= 65535:
+                raise HTTPException(status_code=422, detail="sysmon_event_id must be an integer from 1 to 65535")
+            expected_type = SYSMON_EVENT_TYPES.get(sysmon_event_id, f"sysmon_{sysmon_event_id}")
+            if event_type != expected_type:
+                raise HTTPException(status_code=422, detail="event_type does not match sysmon_event_id")
+        elif event_source == "linux":
+            if not isinstance(event_type, str) or not event_type.strip() or len(event_type) > 128:
+                raise HTTPException(status_code=422, detail="Linux event_type must be 1-128 characters")
+        else:
+            raise HTTPException(status_code=422, detail="EDR events must have source=sysmon or source=linux")
         if not isinstance(raw_event.get("data"), dict):
-            raise HTTPException(status_code=422, detail="Sysmon event data must be an object")
+            raise HTTPException(status_code=422, detail="EDR event data must be an object")
         record_id = raw_event.get("record_id")
         if record_id is None or not str(record_id).strip() or len(str(record_id)) > 128:
-            raise HTTPException(status_code=422, detail="Sysmon record_id is required and must be at most 128 characters")
+            raise HTTPException(status_code=422, detail="EDR record_id is required and must be at most 128 characters")
         computer = raw_event.get("computer") or agent_id
         if not isinstance(computer, str) or not computer.strip() or len(computer) > 255:
-            raise HTTPException(status_code=422, detail="Sysmon computer must be 1-255 characters")
+            raise HTTPException(status_code=422, detail="EDR computer must be 1-255 characters")
         record_id = raw_event.get("record_id")
+        raw = {**raw_event, "agent_id": agent_id}
+        if sysmon_event_id is not None:
+            raw["sysmon_event_id"] = sysmon_event_id
         event_payload: dict[str, Any] = {
             "event_type": event_type,
             "source": "edr",
             "host_id": computer,
             "severity": "info",
-            "raw": {**raw_event, "sysmon_event_id": sysmon_event_id, "agent_id": agent_id},
+            "raw": raw,
             "event_id": f"edr:{agent_id}:{computer}:{record_id}",
         }
         if raw_event.get("timestamp") is not None:

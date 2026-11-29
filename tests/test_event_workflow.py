@@ -286,6 +286,40 @@ def test_authenticated_edr_batch_is_normalized_and_idempotent(
     assert client.get("/api/hosts").json()[0]["event_count"] == 1
 
 
+def test_authenticated_linux_edr_batch_is_normalized_and_idempotent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDR_AGENT_KEY", "test-agent-secret")
+    headers = {
+        "X-Agent-Id": "ubuntu-agent",
+        "X-Agent-Key": "test-agent-secret",
+        "Authorization": "",
+    }
+    batch = [
+        {
+            "source": "linux",
+            "event_type": "web_access",
+            "timestamp": "2026-11-29T00:10:11+00:00",
+            "computer": "web-ubuntu-01",
+            "record_id": "apache:123:456:789",
+            "data": {"method": "GET", "path": "/login", "status": 401},
+        }
+    ]
+
+    response = client.post("/api/events/batch", json=batch, headers=headers)
+    replay = client.post("/api/events/batch", json=batch, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json() == {"received": 1, "duplicates": 0}
+    assert replay.status_code == 200
+    assert replay.json() == {"received": 0, "duplicates": 1}
+    stored = client.get("/api/events").json()[0]
+    assert stored["source"] == "edr"
+    assert stored["host_id"] == "web-ubuntu-01"
+    assert stored["raw"]["source"] == "linux"
+    assert stored["raw"]["data"]["status"] == 401
+
+
 def test_edr_batch_requires_valid_agent_key(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
