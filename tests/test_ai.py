@@ -34,6 +34,16 @@ def edr_event(event_type: str, data: dict, host: str = "PC-01", ts: datetime | N
     }
 
 
+def linux_event(event_type: str, data: dict, host: str = "WEB-SRV", ts: datetime | None = None) -> dict:
+    return {
+        "event_type": event_type,
+        "source": "edr",
+        "host_id": host,
+        "timestamp": (ts or datetime(2026, 11, 29, 9, 0, tzinfo=timezone.utc)).isoformat(),
+        "raw": {"source": "linux", "event_type": event_type, "data": data},
+    }
+
+
 def benign_window(rng: random.Random) -> list[dict]:
     events = []
     for _ in range(rng.randint(0, 6)):
@@ -317,6 +327,59 @@ def test_endpoint_technique_features() -> None:
                  "defense_evasion_count", "inhibit_recovery_count", "ransom_note_count", "long_dns_query_count"):
         assert benign[name] == 0, name
     assert benign["discovery_cmd_count"] == 1
+
+
+def test_linux_edr_technique_features() -> None:
+    attack = [
+        linux_event("authentication_failure",
+                    {"message": "Failed password for invalid user guest from 10.10.10.10 port 51324 ssh2"}),
+        linux_event("authentication_failure",
+                    {"message": "Failed password for root from 10.10.10.11 port 51325 ssh2"}),
+        linux_event("authentication_failure",
+                    {"message": "pam_unix(sshd:auth): authentication failure; logname= uid=0 user=admin"}),
+        linux_event("authentication_success",
+                    {"message": "Accepted password for ubuntu from 10.10.30.5 port 60000 ssh2"}),
+        linux_event("web_access", {"client": "10.10.10.10", "method": "GET",
+                                   "path": "/products?id=1' UNION SELECT username,password FROM users--",
+                                   "status": 200}),
+        linux_event("web_access", {"client": "10.10.10.10", "method": "GET",
+                                   "path": "/../../../../etc/passwd", "status": 404}),
+        linux_event("web_access", {"client": "10.10.30.5", "method": "GET",
+                                   "path": "/index.html", "status": 200}),  # benign request
+        linux_event("process_create",
+                    {"fields": {"exe": "/usr/bin/whoami", "comm": "whoami", "key": "edr_exec"},
+                     "message": 'type=SYSCALL comm="whoami" exe="/usr/bin/whoami" key="edr_exec"'}),
+        linux_event("process_create",
+                    {"fields": {"exe": "/usr/bin/gcore", "comm": "gcore", "key": "edr_exec"},
+                     "message": 'type=SYSCALL comm="gcore" exe="/usr/bin/gcore" key="edr_exec"'}),
+        linux_event("file_activity",
+                    {"fields": {"name": "/var/www/html/shell.php", "key": "edr_webroot"},
+                     "message": 'type=PATH name="/var/www/html/shell.php" key="edr_webroot"'}),
+    ]
+    f = window_features(attack)
+    assert f["auth_failure_count"] == 3
+    assert f["auth_failure_src_count"] == 2            # two distinct SSH source IPs parsed
+    assert f["auth_success_after_failures"] == 1.0
+    assert f["web_attack_count"] == 2 and f["sqli_count"] == 1
+    assert f["ids_attacker_count"] == 1               # only 10.10.10.10 attacked
+    assert f["discovery_cmd_count"] == 1              # whoami
+    assert f["credential_dump_cmd_count"] == 1        # gcore (process memory dump)
+    assert f["executable_file_create_count"] == 1     # shell.php dropped under web root
+    assert f["process_count"] == 2
+
+    # A quiet web server window (normal traffic + one failed login) stays benign.
+    benign = window_features([
+        linux_event("web_access", {"client": "10.10.30.5", "method": "GET", "path": "/", "status": 200}),
+        linux_event("web_access", {"client": "10.10.30.6", "method": "POST", "path": "/login", "status": 302}),
+        linux_event("authentication_failure",
+                    {"message": "Failed password for ubuntu from 10.10.30.5 port 5 ssh2"}),
+        linux_event("process_create",
+                    {"fields": {"exe": "/usr/sbin/apache2", "comm": "apache2"}, "message": "type=SYSCALL"}),
+    ])
+    for name in ("web_attack_count", "sqli_count", "ids_attacker_count", "credential_dump_cmd_count",
+                 "discovery_cmd_count", "executable_file_create_count", "auth_success_after_failures"):
+        assert benign[name] == 0, name
+    assert benign["auth_failure_count"] == 1
 
 
 def test_wazuh_and_suricata_technique_features() -> None:
