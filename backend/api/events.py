@@ -118,6 +118,8 @@ async def ingest_edr_batch(
             # Linux agent events (auditd/auth/Apache) carry no Sysmon numeric ID.
             if event_type not in LINUX_EVENT_TYPES:
                 raise HTTPException(status_code=422, detail=f"Unsupported Linux event_type: {event_type!r}")
+            if not isinstance(event_type, str) or not event_type.strip() or len(event_type) > 128:
+                raise HTTPException(status_code=422, detail="Linux event_type must be 1-128 characters")
         else:
             raise HTTPException(status_code=422, detail="EDR events must have source=sysmon or source=linux")
         if not isinstance(raw_event.get("data"), dict):
@@ -131,12 +133,17 @@ async def ingest_edr_batch(
         raw_payload: dict[str, Any] = {**raw_event, "agent_id": agent_id}
         if sysmon_event_id is not None:
             raw_payload["sysmon_event_id"] = sysmon_event_id
+        record_id = raw_event.get("record_id")
+        raw = {**raw_event, "agent_id": agent_id}
+        if sysmon_event_id is not None:
+            raw["sysmon_event_id"] = sysmon_event_id
         event_payload: dict[str, Any] = {
             "event_type": event_type,
             "source": "edr",
             "host_id": computer,
             "severity": "info",
             "raw": raw_payload,
+            "raw": raw,
             "event_id": f"edr:{agent_id}:{computer}:{record_id}",
         }
         if raw_event.get("timestamp") is not None:
