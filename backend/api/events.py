@@ -24,6 +24,19 @@ SYSMON_EVENT_TYPES = {
     22: "dns_query",
 }
 SYSMON_TYPE_IDS = {event_type: event_id for event_id, event_type in SYSMON_EVENT_TYPES.items()}
+# Event types emitted by the Linux EDR agent (auditd / auth.log / Apache logs).
+# These have no Sysmon numeric ID, so they are validated against this allow-list instead.
+LINUX_EVENT_TYPES = {
+    "process_create",
+    "file_activity",
+    "authentication_failure",
+    "authentication_success",
+    "privilege_escalation",
+    "auth_log",
+    "web_access",
+    "web_error",
+    "log_event",
+}
 
 
 @router.get("", response_model=list[Event])
@@ -102,6 +115,9 @@ async def ingest_edr_batch(
             if event_type != expected_type:
                 raise HTTPException(status_code=422, detail="event_type does not match sysmon_event_id")
         elif event_source == "linux":
+            # Linux agent events (auditd/auth/Apache) carry no Sysmon numeric ID.
+            if event_type not in LINUX_EVENT_TYPES:
+                raise HTTPException(status_code=422, detail=f"Unsupported Linux event_type: {event_type!r}")
             if not isinstance(event_type, str) or not event_type.strip() or len(event_type) > 128:
                 raise HTTPException(status_code=422, detail="Linux event_type must be 1-128 characters")
         else:
@@ -114,6 +130,9 @@ async def ingest_edr_batch(
         computer = raw_event.get("computer") or agent_id
         if not isinstance(computer, str) or not computer.strip() or len(computer) > 255:
             raise HTTPException(status_code=422, detail="EDR computer must be 1-255 characters")
+        raw_payload: dict[str, Any] = {**raw_event, "agent_id": agent_id}
+        if sysmon_event_id is not None:
+            raw_payload["sysmon_event_id"] = sysmon_event_id
         record_id = raw_event.get("record_id")
         raw = {**raw_event, "agent_id": agent_id}
         if sysmon_event_id is not None:
@@ -123,6 +142,7 @@ async def ingest_edr_batch(
             "source": "edr",
             "host_id": computer,
             "severity": "info",
+            "raw": raw_payload,
             "raw": raw,
             "event_id": f"edr:{agent_id}:{computer}:{record_id}",
         }

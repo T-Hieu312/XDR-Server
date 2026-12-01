@@ -129,6 +129,20 @@ WAZUH_ACCOUNT_EVENTS = {"4720", "4722", "4724", "4728", "4732", "4738", "4756"}
 WAZUH_ACCOUNT_GROUPS = {"adduser", "account_changed", "group_changed"}
 WAZUH_SERVICE_EVENTS = {"7045", "4697"}
 WAZUH_LOG_CLEARED_EVENTS = {"1102", "104"}
+
+# Linux EDR agent (auditd / auth.log / Apache). These map onto the existing feature
+# vector so the shared model can also score Ubuntu hosts (WEB-SRV, DNS-SRV).
+LINUX_AUTH_SRC_IP = re.compile(r"\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3})\b")
+LINUX_DISCOVERY_COMMANDS = {"whoami", "id", "uname", "hostname", "ifconfig", "ip", "netstat",
+                            "ss", "arp", "ps", "getent", "w", "who", "last", "lsof", "nmap",
+                            "dig", "nslookup", "finger"}
+LINUX_CRED_DUMP = re.compile(r"(?i)(/etc/shadow|unshadow|mimipenguin|\bgcore\b|/proc/\d+/(mem|maps)|"
+                             r"\bstrings\b[^\n]*\bmem\b|dump[^\n]*lsass)")
+# Attack markers in a web request line (path / query / referrer / UA).
+LINUX_WEB_PATH_ATTACK = re.compile(r"(?i)(\.\./|%2e%2e|/etc/passwd|/etc/shadow|<script|%3cscript|"
+                                   r"\bunion\b[^\n]*\bselect\b|'\s*or\s*'?1'?\s*=\s*'?1|;\s*(cat|wget|curl|bash|sh|nc)\s|"
+                                   r"\$\{jndi:|=https?://|/bin/sh|cmd=)")
+LINUX_WEBSHELL_EXT = (".php", ".phtml", ".jsp", ".jspx", ".asp", ".aspx", ".cgi", ".pl", ".py", ".sh")
 LONG_DNS_LABEL = 40
 LONG_DNS_QUERY = 100
 
@@ -240,6 +254,8 @@ def window_features(events: Iterable[dict[str, Any]]) -> dict[str, float]:
         event_type = str(event.get("event_type") or "").lower()
         source = str(event.get("source") or "").lower()
         data = _data(event)
+        raw_event = event.get("raw") if isinstance(event.get("raw"), dict) else {}
+        is_linux = raw_event.get("source") == "linux"
 
         if source == "suricata":
             if event_type == "network_alert":
@@ -287,6 +303,51 @@ def window_features(events: Iterable[dict[str, Any]]) -> dict[str, float]:
                 f["service_install_count"] += 1
             if windows_event in WAZUH_LOG_CLEARED_EVENTS or "logs_cleared" in groups:
                 f["defense_evasion_count"] += 1
+            continue
+
+        if is_linux:
+            # Ubuntu agent telemetry: auth.log, Apache access/error, auditd exec/file.
+            message = str(data.get("message") or "")
+            if event_type == "authentication_failure":
+                f["auth_failure_count"] += 1
+                match = LINUX_AUTH_SRC_IP.search(message)
+                if match:
+                    auth_sources.add(match.group(1))
+            elif event_type == "authentication_success":
+                auth_successes += 1
+            elif event_type in ("web_access", "web_error"):
+                request = " ".join(str(data.get(key) or "") for key in
+                                   ("method", "path", "request", "referrer", "agent", "message"))
+                hit = False
+                if SQLI.search(request):
+                    f["sqli_count"] += 1
+                    hit = True
+                if IDS_WEB_ATTACK.search(request) or LINUX_WEB_PATH_ATTACK.search(request):
+                    hit = True
+                if hit:
+                    f["web_attack_count"] += 1
+                    client = str(data.get("client") or "").strip()
+                    if client and client not in {"-", "::1", "127.0.0.1"}:
+                        attackers.add(client)
+            elif event_type == "process_create":
+                fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
+                exe = str(fields.get("exe") or "").strip('"')
+                comm = (str(fields.get("comm") or "").strip('"').lower() or _basename(exe).lower())
+                f["process_count"] += 1
+                if exe:
+                    images.add(exe.lower())
+                if comm in LINUX_DISCOVERY_COMMANDS:
+                    discovery_tools.add(comm)
+                # auditd keeps the program path, not its arguments, so probe exe/comm too.
+                if LINUX_CRED_DUMP.search(f"{exe} {comm} {message}"):
+                    f["credential_dump_cmd_count"] += 1
+            elif event_type == "file_activity":
+                f["file_create_count"] += 1
+                fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
+                target = str(fields.get("name") or "").strip('"').lower() or message.lower()
+                if target.endswith(LINUX_WEBSHELL_EXT):
+                    # A script dropped under the web root is a likely web shell.
+                    f["executable_file_create_count"] += 1
             continue
 
         if event_type == "process_create":

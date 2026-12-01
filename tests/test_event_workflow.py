@@ -286,11 +286,13 @@ def test_authenticated_edr_batch_is_normalized_and_idempotent(
     assert client.get("/api/hosts").json()[0]["event_count"] == 1
 
 
+def test_authenticated_linux_edr_batch_is_accepted(
 def test_authenticated_linux_edr_batch_is_normalized_and_idempotent(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("XDR_AGENT_KEY", "test-agent-secret")
     headers = {
+        "X-Agent-Id": "web-agent",
         "X-Agent-Id": "ubuntu-agent",
         "X-Agent-Key": "test-agent-secret",
         "Authorization": "",
@@ -299,6 +301,55 @@ def test_authenticated_linux_edr_batch_is_normalized_and_idempotent(
         {
             "source": "linux",
             "event_type": "web_access",
+            "timestamp": "2026-11-29T10:00:00Z",
+            "computer": "WEB-SRV",
+            "record_id": "abc:1:2:300",
+            "data": {"client": "10.10.10.10", "method": "GET", "path": "/admin", "status": 401},
+        },
+        {
+            "source": "linux",
+            "event_type": "authentication_failure",
+            "timestamp": "2026-11-29T10:00:05Z",
+            "computer": "WEB-SRV",
+            "record_id": "def:1:2:400",
+            "data": {"message": "Failed password for invalid user guest"},
+        },
+    ]
+
+    response = client.post("/api/events/batch", json=batch, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json() == {"received": 2, "duplicates": 0}
+    stored = client.get("/api/events").json()
+    web = next(e for e in stored if e["event_type"] == "web_access")
+    assert web["event_id"] == "edr:web-agent:WEB-SRV:abc:1:2:300"
+    assert web["source"] == "edr"
+    assert web["host_id"] == "WEB-SRV"
+    assert web["raw"]["source"] == "linux"
+    assert web["raw"]["data"]["path"] == "/admin"
+    assert "sysmon_event_id" not in web["raw"]
+
+
+def test_edr_batch_rejects_unknown_source_and_linux_event_type(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDR_AGENT_KEY", "test-agent-secret")
+    headers = {"X-Agent-Id": "web-agent", "X-Agent-Key": "test-agent-secret", "Authorization": ""}
+    base = {"timestamp": "2026-11-29T10:00:00Z", "computer": "WEB-SRV", "record_id": "r1", "data": {}}
+
+    unknown_source = client.post(
+        "/api/events/batch",
+        json=[{**base, "source": "macos", "event_type": "process_create"}],
+        headers=headers,
+    )
+    assert unknown_source.status_code == 422
+
+    bad_linux_type = client.post(
+        "/api/events/batch",
+        json=[{**base, "source": "linux", "event_type": "mine_bitcoin"}],
+        headers=headers,
+    )
+    assert bad_linux_type.status_code == 422
             "timestamp": "2026-11-29T00:10:11+00:00",
             "computer": "web-ubuntu-01",
             "record_id": "apache:123:456:789",
