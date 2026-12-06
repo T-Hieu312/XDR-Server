@@ -3,11 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+from collections import defaultdict
 from pathlib import Path
 
-from ai.datasets import iter_db_events, load_files
+from ai.datasets import load_files
 from ai.detector import MIN_TRAINING_WINDOWS, model_path, save_model, train_model
 from ai.features import group_windows, window_features
+from ai.ranges import cap_per_host, iter_range_events, make_range, parse_range_args, select_windows
 from database.database import get_database_path
 
 
@@ -27,7 +29,14 @@ def main() -> None:
                         help="One or more XDR SQLite databases (default: XDR_DATABASE_PATH)")
     parser.add_argument("--since", help="ISO start of the clean baseline period (inclusive)")
     parser.add_argument("--until", help="ISO end of the clean baseline period (exclusive)")
+    parser.add_argument("--range", dest="ranges", nargs="+", action="append", default=[],
+                        metavar="START END [HOSTS]",
+                        help="Clean baseline period START END, optionally only for comma-separated HOSTS; "
+                             "repeat for several periods. Windows are kept by their real UTC start time.")
     parser.add_argument("--hosts", nargs="*", help="Only use these host_ids")
+    parser.add_argument("--max-windows-per-host", type=int, default=None,
+                        help="Randomly keep at most this many clean windows per host (balances hosts)")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed for --max-windows-per-host")
     parser.add_argument("--files", nargs="*", default=[], help="Extra benign JSON/JSONL/ZIP files")
     parser.add_argument("--keep-alerted", action="store_true",
                         help="Keep windows containing rule alerts (dropped by default)")
@@ -37,30 +46,51 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=None, help="Model path (default: XDR_AI_MODEL_PATH)")
     args = parser.parse_args()
 
-    events = load_files(args.files)
+    try:
+        ranges = parse_range_args(args.ranges)
+        if args.since or args.until:
+            ranges.append(make_range(args.since, args.until))
+    except ValueError as error:
+        raise SystemExit(f"Bad time range: {error}") from error
+
+    file_events = load_files(args.files)
     db_paths = args.db if args.db else ([] if args.files else [get_database_path()])
     alerted: set[str] = set()
     for db_path in db_paths:
         if not Path(db_path).exists():
             raise SystemExit(f"Database not found: {db_path}")
-        events.extend(iter_db_events(db_path, args.since, args.until))
         alerted |= alerted_event_ids(Path(db_path))
-    if not events:
+    db_events = iter_range_events(db_paths, ranges)
+    if not file_events and not db_events:
         raise SystemExit("No events found for training")
 
-    windows = group_windows(events)
+    # Time ranges apply to database windows; benign files are used as a whole.
+    windows = select_windows(group_windows(db_events), ranges)
+    for key, window_events in group_windows(file_events).items():
+        windows.setdefault(key, []).extend(window_events)
     if args.hosts:  # filter on the mapped host, so Suricata/Wazuh events of that host stay in
         wanted = {host.lower() for host in args.hosts}
         windows = {key: value for key, value in windows.items() if key[0].lower() in wanted}
-    dropped = 0
+
+    per_host: dict[str, dict] = defaultdict(lambda: {"windows": 0, "dropped_alerted": 0, "capped": 0})
     if alerted and not args.keep_alerted:
         clean = {}
         for key, window_events in windows.items():
             if any(str(event.get("event_id")) in alerted for event in window_events):
-                dropped += 1
+                per_host[key[0]]["dropped_alerted"] += 1
             else:
                 clean[key] = window_events
         windows = clean
+    capped = cap_per_host(windows, args.max_windows_per_host, args.seed)
+    for host, _ in set(windows) - set(capped):
+        per_host[host]["capped"] += 1
+    windows = capped
+    for host, start in sorted(windows):
+        stats = per_host[host]
+        stats["windows"] += 1
+        stats.setdefault("first", start.isoformat())
+        stats["last"] = start.isoformat()
+    dropped = sum(stats["dropped_alerted"] for stats in per_host.values())
 
     rows = [window_features(window_events) for window_events in windows.values()]
     try:
@@ -75,10 +105,12 @@ def main() -> None:
     print(json.dumps({
         "model_path": str(path),
         "version": bundle["version"],
-        "events": len(events),
+        "events": len(db_events) + len(file_events),
+        "ranges": [time_range.describe() for time_range in ranges] or "whole database",
         "training_windows": bundle["training_windows"],
         "dropped_alerted_windows": dropped,
         "hosts": bundle["hosts"],
+        "per_host": {host: per_host[host] for host in sorted(per_host)},
         "target_fpr": bundle["target_fpr"],
         "forest_threshold": round(bundle["threshold"], 4),
         "novelty_threshold": round(bundle["novelty_threshold"], 4),
