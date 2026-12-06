@@ -287,13 +287,11 @@ def test_authenticated_edr_batch_is_normalized_and_idempotent(
 
 
 def test_authenticated_linux_edr_batch_is_accepted(
-def test_authenticated_linux_edr_batch_is_normalized_and_idempotent(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("XDR_AGENT_KEY", "test-agent-secret")
     headers = {
         "X-Agent-Id": "web-agent",
-        "X-Agent-Id": "ubuntu-agent",
         "X-Agent-Key": "test-agent-secret",
         "Authorization": "",
     }
@@ -350,6 +348,21 @@ def test_edr_batch_rejects_unknown_source_and_linux_event_type(
         headers=headers,
     )
     assert bad_linux_type.status_code == 422
+
+
+def test_authenticated_linux_edr_batch_is_normalized_and_idempotent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDR_AGENT_KEY", "test-agent-secret")
+    headers = {
+        "X-Agent-Id": "ubuntu-agent",
+        "X-Agent-Key": "test-agent-secret",
+        "Authorization": "",
+    }
+    batch = [
+        {
+            "source": "linux",
+            "event_type": "web_access",
             "timestamp": "2026-11-29T00:10:11+00:00",
             "computer": "web-ubuntu-01",
             "record_id": "apache:123:456:789",

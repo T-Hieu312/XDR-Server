@@ -11,12 +11,14 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 from ai.datasets import iter_db_events, load_file
 from ai.detector import AnomalyDetector, model_path
 from ai.features import WINDOW_SECONDS, group_windows, window_features
+from ai.ranges import TimeRange, iter_range_events, make_range, parse_range_args, select_windows
 from ai.scenarios import heuristic_scenario, label_windows, load_runs, near_any_run
 
 
 def score_windows(detector: AnomalyDetector, events: list[dict[str, Any]], label: int,
-                  source: str, hosts: list[str] | None = None) -> list[dict[str, Any]]:
-    windows = group_windows(events)
+                  source: str, hosts: list[str] | None = None,
+                  ranges: list[TimeRange] | None = None) -> list[dict[str, Any]]:
+    windows = select_windows(group_windows(events), ranges or [])
     keys = [key for key in windows if not hosts or key[0] in hosts]
     rows = [window_features(windows[key]) for key in keys]
     return [
@@ -87,6 +89,10 @@ def main() -> None:
                         help="One or more XDR SQLite databases with benign events")
     parser.add_argument("--since", help="ISO start for --benign-db")
     parser.add_argument("--until", help="ISO end for --benign-db")
+    parser.add_argument("--benign-range", dest="benign_ranges", nargs="+", action="append", default=[],
+                        metavar="START END [HOSTS]",
+                        help="Benign period of --benign-db, optionally only for comma-separated HOSTS; "
+                             "repeatable. Windows are kept by their real UTC start time.")
     parser.add_argument("--attack", nargs="*", default=[], help="Attack JSON/JSONL/ZIP files (e.g. OTRF)")
     parser.add_argument("--attack-db", type=Path,
                         help="Database holding attack runs (default: --benign-db)")
@@ -105,9 +111,15 @@ def main() -> None:
     results: list[dict[str, Any]] = []
     for path in args.benign:
         results += score_windows(detector, load_file(path), 0, Path(path).name)
+    try:
+        benign_ranges = parse_range_args(args.benign_ranges)
+        if args.since or args.until:
+            benign_ranges.append(make_range(args.since, args.until))
+    except ValueError as error:
+        raise SystemExit(f"Bad time range: {error}") from error
     for db_path in args.benign_db:
-        results += score_windows(detector, list(iter_db_events(db_path, args.since, args.until)),
-                                 0, f"database {Path(db_path).name}")
+        results += score_windows(detector, iter_range_events([db_path], benign_ranges),
+                                 0, f"database {Path(db_path).name}", ranges=benign_ranges)
     for path in args.attack:
         results += score_windows(detector, load_file(path), 1, Path(path).name, args.attack_hosts)
     attack_db = args.attack_db or (args.benign_db[0] if args.benign_db else None)
