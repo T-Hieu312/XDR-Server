@@ -49,7 +49,9 @@ def create_user(
 
 def ensure_bootstrap_admin(username: str | None, password: str | None) -> None:
     with db_session() as connection:
-        if connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
+        if connection.execute(
+            "SELECT COUNT(*) FROM users WHERE user_id != 'system-auto'"
+        ).fetchone()[0]:
             return
     if not username or not password:
         raise RuntimeError(
@@ -70,7 +72,9 @@ def ensure_bootstrap_admin(username: str | None, password: str | None) -> None:
     password_hash, password_salt = hash_password(password)
     with db_session() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        user_count = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        user_count = connection.execute(
+            "SELECT COUNT(*) FROM users WHERE user_id != 'system-auto'"
+        ).fetchone()[0]
         if user_count:
             return
         connection.execute(

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import sqlite3
 from typing import Any
 
@@ -10,6 +11,9 @@ from database.database import save_event_with_alerts
 from detection.ioc_engine import load_iocs, match_iocs
 from detection.rule_engine import load_default_rules, match_event
 from models.event import Event
+from response.auto_policy import auto_respond_to_matches
+
+logger = logging.getLogger(__name__)
 
 
 def load_detection_content() -> tuple[list[dict[str, Any]], dict[str, set[str]]]:
@@ -49,14 +53,19 @@ def ingest_normalized_events(events: list[dict[str, Any]], source: str) -> dict[
     duplicates = 0
     rules, iocs = load_detection_content()
     for event_data in validated_events:
+        matches = detect_event(event_data, rules, iocs)
         try:
-            save_event_with_alerts(event_data, detect_event(event_data, rules, iocs))
+            save_event_with_alerts(event_data, matches)
         except sqlite3.IntegrityError as error:
             if "events.event_id" not in str(error):
                 raise
             duplicates += 1
         else:
             accepted += 1
+            try:
+                auto_respond_to_matches(event_data, matches)
+            except Exception:  # best-effort: a response failure must not drop the event
+                logger.exception("auto-response failed for event %s", event_data.get("event_id"))
     return {"received": accepted, "duplicates": duplicates}
 
 

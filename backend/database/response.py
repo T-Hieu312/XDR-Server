@@ -40,6 +40,41 @@ def create_response_request(
     return _request_dict(row)
 
 
+def has_open_block_for_ip(ip: str) -> bool:
+    """True if a block for this IP is already pending or approved (avoid duplicates)."""
+    with db_session() as connection:
+        return connection.execute(
+            """SELECT 1 FROM response_requests
+            WHERE action = 'block_ip' AND status IN ('pending', 'approved')
+            AND json_extract(target_json, '$.ip_address') = ? LIMIT 1""",
+            (ip,),
+        ).fetchone() is not None
+
+
+def auto_approve_block_ip(ip: str, reason: str, actor: str) -> dict[str, Any]:
+    """Create a block_ip request that is already approved (automated response).
+
+    The two-admin rule is intentionally bypassed only here, and only for this
+    low-impact, reversible action; it is marked with ``actor`` as both requester
+    and reviewer so the audit trail shows it was machine-driven.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    request_id = str(uuid4())
+    with db_session() as connection:
+        connection.execute(
+            """INSERT INTO response_requests
+            (request_id, action, target_json, reason, status, requested_by,
+             reviewed_by, review_note, created_at, updated_at)
+            VALUES (?, 'block_ip', ?, ?, 'approved', ?, ?,
+                    'Auto-approved: high-confidence IOC match', ?, ?)""",
+            (request_id, json.dumps({"ip_address": ip}), reason, actor, actor, now, now),
+        )
+        row = connection.execute(
+            "SELECT * FROM response_requests WHERE request_id = ?", (request_id,)
+        ).fetchone()
+    return _request_dict(row)
+
+
 def list_response_requests(status: str | None = None) -> list[dict[str, Any]]:
     query = "SELECT * FROM response_requests"
     parameters: tuple[str, ...] = ()
