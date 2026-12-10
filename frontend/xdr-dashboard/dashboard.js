@@ -60,7 +60,8 @@ const AI_SCENARIO_SOURCES = {
   anomaly_model: "Model bất thường",
 };
 const state = {
-  events: [], alerts: [], hosts: [], incidents: [], aiStatus: null, aiWindows: [], loading: false,
+  events: [], alerts: [], hosts: [], incidents: [], aiStatus: null, aiWindows: [],
+  mitre: null, threatIntel: null, loading: false,
 };
 let apiKey = "";
 let authGeneration = 0;
@@ -186,6 +187,8 @@ function logoutDashboard(message = "") {
   state.incidents = [];
   state.aiStatus = null;
   state.aiWindows = [];
+  state.mitre = null;
+  state.threatIntel = null;
   render();
   byId("api-state").textContent = "Chưa đăng nhập";
   byId("last-updated").textContent = "Chưa đồng bộ";
@@ -775,6 +778,15 @@ async function loadAiData() {
   return { status, windows };
 }
 
+async function loadExtraData() {
+  // MITRE + Threat Intel are optional panels: a failure must not break the dashboard.
+  const [mitre, threatIntel] = await Promise.all([
+    apiGet("/api/mitre/coverage").catch((error) => { if (error.status === 401) throw error; return null; }),
+    apiGet("/api/threat-intel").catch((error) => { if (error.status === 401) throw error; return null; }),
+  ]);
+  return { mitre, threatIntel };
+}
+
 async function runAiAnalysis() {
   const button = byId("ai-analyze-button");
   button.disabled = true;
@@ -798,6 +810,66 @@ async function runAiAnalysis() {
   }
 }
 
+function renderMitre() {
+  const data = state.mitre;
+  const tag = byId("mitre-summary");
+  const container = byId("mitre-matrix");
+  if (!tag || !container) return;
+  if (!data || !Array.isArray(data.tactics)) {
+    tag.innerHTML = '<span class="tiny-dot"></span> KHÔNG TẢI ĐƯỢC';
+    container.innerHTML = '<div class="empty-row">Chưa tải được dữ liệu ATT&CK.</div>';
+    return;
+  }
+  const summary = data.summary || {};
+  tag.innerHTML = `<span class="tiny-dot cyan-bg"></span> ${numberFormat.format(summary.techniques_detected || 0)}/${numberFormat.format(summary.techniques_total || 0)} KỸ THUẬT · ${summary.tactics_count || 0} TACTIC`;
+  if (!data.tactics.length) {
+    container.innerHTML = '<div class="empty-row">Chưa có kỹ thuật nào được cấu hình.</div>';
+    return;
+  }
+  container.innerHTML = data.tactics.map((tactic) => `
+    <div class="mitre-col">
+      <div class="mitre-col-head"><span>${escapeHtml(tactic.name)}</span><small>${tactic.detected_count}/${tactic.total}</small></div>
+      ${tactic.techniques.map((technique) => {
+        const cls = technique.detected ? "detected" : technique.capable ? "capable" : "";
+        const hint = `${technique.id} · ${technique.name}${technique.detected ? ` · ${technique.detected} alert` : ""}`;
+        return `<div class="mitre-cell ${cls}" title="${escapeHtml(hint)}">
+          <span class="mitre-tid">${escapeHtml(technique.id)}</span>
+          <span class="mitre-tname">${escapeHtml(technique.name)}</span>
+          ${technique.detected ? `<span class="mitre-count">${numberFormat.format(technique.detected)}</span>` : ""}
+        </div>`;
+      }).join("")}
+    </div>`).join("");
+}
+
+function renderThreatIntel() {
+  const data = state.threatIntel;
+  const tag = byId("ti-summary");
+  if (!tag) return;
+  if (!data) {
+    tag.innerHTML = '<span class="tiny-dot"></span> KHÔNG TẢI ĐƯỢC';
+    byId("ti-stat-grid").innerHTML = "";
+    byId("ti-sources-body").innerHTML = '<tr><td colspan="5" class="empty-row">Chưa tải được Threat Intel.</td></tr>';
+    return;
+  }
+  const totals = data.totals || {};
+  tag.innerHTML = `<span class="tiny-dot orange-bg"></span> ${numberFormat.format(data.indicator_count || 0)} IOC`;
+  byId("ti-stat-grid").innerHTML = [
+    ["IP độc hại", totals.ips || 0],
+    ["Domain", totals.domains || 0],
+    ["File hash", totals.file_hashes || 0],
+    ["Cập nhật", data.updated_at ? formatDate(data.updated_at) : "Chưa nạp"],
+  ].map(([label, value]) => `<div class="ti-stat"><span>${escapeHtml(label)}</span><strong>${typeof value === "number" ? numberFormat.format(value) : escapeHtml(value)}</strong></div>`).join("");
+  const sources = data.sources || [];
+  byId("ti-sources-body").innerHTML = sources.length ? sources.map((src) => `
+    <tr>
+      <td>${escapeHtml(src.name)}${src.url ? `<small class="event-id">${escapeHtml(src.url)}</small>` : ""}</td>
+      <td>${escapeHtml(src.kind || "—")}</td>
+      <td>${numberFormat.format(src.count || 0)}</td>
+      <td><span class="status-pill ${src.status === "ok" ? "status-resolved" : "status-open"}">${escapeHtml(src.status || "—")}</span>${src.error ? `<small class="event-id">${escapeHtml(src.error)}</small>` : ""}</td>
+      <td class="time-cell">${src.fetched_at ? escapeHtml(formatDate(src.fetched_at)) : "—"}</td>
+    </tr>`).join("") : '<tr><td colspan="5" class="empty-row">Chưa nạp feed nào. Chạy: python -m detection.threat_intel</td></tr>';
+}
+
 function render() {
   byId("metric-events").textContent = numberFormat.format(state.events.length);
   byId("metric-event-caption").textContent = `Trong ${state.events.length >= 500 ? "500 event mới nhất" : "các event đã tải"}`;
@@ -808,6 +880,8 @@ function render() {
   renderEvents();
   renderIncidents();
   renderAi();
+  renderMitre();
+  renderThreatIntel();
 }
 
 function showEventDetails(event) {
@@ -832,12 +906,13 @@ async function refreshDashboard() {
   button.disabled = true;
   byId("api-state").textContent = "Đang tải dữ liệu...";
   try {
-    const [events, alerts, hosts, incidents, ai] = await Promise.all([
+    const [events, alerts, hosts, incidents, ai, extra] = await Promise.all([
       apiGet("/api/events?limit=500"),
       apiGet("/api/alerts"),
       apiGet("/api/hosts"),
       apiGet("/api/incidents"),
       loadAiData(),
+      loadExtraData(),
     ]);
     if (!apiKey || generation !== authGeneration) return;
     state.events = events;
@@ -846,6 +921,8 @@ async function refreshDashboard() {
     state.incidents = incidents;
     state.aiStatus = ai.status;
     state.aiWindows = ai.windows;
+    state.mitre = extra.mitre;
+    state.threatIntel = extra.threatIntel;
     byId("error-banner").hidden = true;
     byId("api-state").textContent = "Đang hoạt động";
     byId("last-updated").textContent = `Cập nhật ${new Date().toLocaleTimeString("vi-VN")}`;

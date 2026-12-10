@@ -320,3 +320,32 @@ tbody tr[data-event-row]:hover { background: #14212e; }
   .user-create-form { grid-template-columns: 1fr; }
   .user-create-form h3 { grid-column: auto; }
 }
+
+/* ===== MITRE ATT&CK coverage matrix ===== */
+.mitre-panel, .ti-panel { margin-top: 16px; }
+.mitre-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin: 14px 0 12px; color: #8396a9; font-size: 10px; }
+.mitre-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -2px; border: 1px solid var(--line); }
+.mitre-swatch.cap { background: #14212e; border-color: #273a4d; }
+.mitre-swatch.det { background: #123039; border-color: var(--cyan); box-shadow: inset 0 0 10px #36d6e74d; }
+.mitre-legend-note { margin-left: auto; color: #627286; font-family: "DM Mono", monospace; font-size: 9px; }
+.mitre-matrix { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(122px, 1fr); gap: 8px; overflow-x: auto; padding-bottom: 6px; }
+.mitre-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.mitre-col-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; background: #0d1621; }
+.mitre-col-head span { font-size: 10px; font-weight: 700; color: #cdd9e6; letter-spacing: -.2px; }
+.mitre-col-head small { color: #627286; font-family: "DM Mono", monospace; font-size: 9px; white-space: nowrap; }
+.mitre-cell { position: relative; padding: 7px 8px; border: 1px solid #1d2a39; border-radius: 5px; background: #0f1824; transition: transform .15s ease, border-color .15s ease; }
+.mitre-cell .mitre-tid { display: block; color: #7f90a4; font-family: "DM Mono", monospace; font-size: 8px; letter-spacing: .4px; }
+.mitre-cell .mitre-tname { display: block; margin-top: 2px; color: #a4b2c3; font-size: 10px; line-height: 1.25; }
+.mitre-cell.capable { background: #14212e; border-color: #273a4d; }
+.mitre-cell.detected { background: linear-gradient(145deg, #123039, #0f2730); border-color: var(--cyan); box-shadow: 0 0 16px #36d6e722; }
+.mitre-cell.detected .mitre-tid { color: var(--cyan); }
+.mitre-cell.detected .mitre-tname { color: #e4f6fa; }
+.mitre-cell:hover { transform: translateY(-1px); border-color: #3a566c; }
+.mitre-count { position: absolute; top: 6px; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; display: grid; place-items: center; border-radius: 8px; background: var(--cyan); color: #06151a; font-size: 9px; font-weight: 800; }
+
+/* ===== Threat Intelligence ===== */
+.ti-stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 10px; margin: 14px 0; }
+.ti-stat { padding: 12px 13px; border: 1px solid var(--line); border-radius: 7px; background: #0f1824; }
+.ti-stat span { display: block; color: #74859a; font-family: "DM Mono", monospace; font-size: 9px; letter-spacing: .6px; }
+.ti-stat strong { display: block; margin-top: 6px; font-size: 18px; font-weight: 800; color: #e4ecf5; }
+.ti-panel .status-pill { text-transform: capitalize; }

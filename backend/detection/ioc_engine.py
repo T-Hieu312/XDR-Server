@@ -28,7 +28,15 @@ def find_ip_match(ip: str, iocs: dict[str, Any]) -> bool:
         address = ipaddress.ip_address(ip)
     except ValueError:
         return False
-    for indicator in iocs.get("ips", []):
+    indicators = iocs.get("ips", ())
+    # Fast path: exact indicator (the common case for feed IPs) is an O(1) set
+    # lookup, so a large threat-intel feed does not slow per-event detection.
+    if ip in indicators or str(address) in indicators:
+        return True
+    # Slow path: only CIDR / network indicators need range containment.
+    for indicator in indicators:
+        if "/" not in indicator:
+            continue
         try:
             if address in ipaddress.ip_network(indicator, strict=False):
                 return True
