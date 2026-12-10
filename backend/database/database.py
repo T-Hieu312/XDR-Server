@@ -148,6 +148,17 @@ def init_db() -> None:
         if "details_json" not in window_columns:
             connection.execute("ALTER TABLE ai_windows ADD COLUMN details_json TEXT")
 
+        # Inert system actor that owns automated responses, so response_requests'
+        # foreign keys resolve and the audit trail shows a machine origin. It is
+        # inactive and has no usable password, so it can never authenticate.
+        now = datetime.now(timezone.utc).isoformat()
+        connection.execute(
+            """INSERT OR IGNORE INTO users
+            (user_id, username, password_hash, password_salt, role, is_active, created_at, updated_at)
+            VALUES ('system-auto', 'system-auto', 'x', 'x', 'admin', 0, ?, ?)""",
+            (now, now),
+        )
+
 def _event_dict(row: sqlite3.Row) -> dict[str, Any]:
     event = dict(row)
     event["raw"] = json.loads(event.pop("raw_json"))

@@ -123,4 +123,6 @@ def _ioc_rule(kind: str, indicator: str) -> dict[str, Any]:
         "severity": "high",
         "confidence": 0.95,
         "mitre_attack": [],
+        "kind": kind,
+        "indicator": indicator,
     }
