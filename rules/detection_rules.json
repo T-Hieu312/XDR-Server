@@ -113,5 +113,16 @@
     "conditions": {
       "data.TargetObject": {"contains_any": ["\\currentversion\\run\\", "\\currentversion\\runonce\\"]}
     }
+  },
+  {
+    "id": "wazuh-account-created",
+    "name": "Windows account created or added to a privileged group",
+    "event_type": "wazuh_alert",
+    "severity": "high",
+    "confidence": 0.8,
+    "mitre_attack": ["T1136.001", "T1098"],
+    "conditions": {
+      "data.win.system.eventID": {"equals": ["4720", "4732", "4728", "4756"]}
+    }
   }
 ]
