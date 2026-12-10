@@ -17,6 +17,8 @@ from api.incidents import router as incidents_router
 from api.response import agent_router as agent_response_router
 from api.response import router as response_router
 from api.users import router as users_router
+from api.mitre import router as mitre_router
+from api.threat_intel import router as threat_intel_router
 from database.database import init_db
 from database.users import ensure_bootstrap_admin
 from collectors.ingest_api import router as collectors_router
@@ -83,3 +85,5 @@ app.include_router(response_router)
 app.include_router(agent_response_router)
 app.include_router(users_router)
 app.include_router(ai_router)
+app.include_router(mitre_router)
+app.include_router(threat_intel_router)

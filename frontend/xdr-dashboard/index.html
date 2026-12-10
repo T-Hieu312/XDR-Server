@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0b111b" />
     <title>XDR | Security Operations</title>
-    <link rel="stylesheet" href="/dashboard/dashboard.css?v=20261116" />
+    <link rel="stylesheet" href="/dashboard/dashboard.css?v=20261210" />
   </head>
   <body>
     <div class="shell">
@@ -20,6 +20,8 @@
         <a class="nav-link" href="#events"><span class="nav-icon">≋</span> Sự kiện</a>
         <a class="nav-link" href="#incidents"><span class="nav-icon">◇</span> Incident</a>
         <a class="nav-link" href="#ai"><span class="nav-icon">✦</span> AI phát hiện</a>
+        <a class="nav-link" href="#mitre"><span class="nav-icon">⊞</span> MITRE ATT&amp;CK</a>
+        <a class="nav-link" href="#threat-intel"><span class="nav-icon">⚑</span> Threat Intel</a>
         <div class="sidebar-foot">
           <span class="live-dot"></span>
           <span><strong>XDR API</strong><small id="api-state">Đang kết nối...</small></span>
@@ -203,6 +205,35 @@
               </table>
             </div>
           </section>
+
+          <section class="panel mitre-panel" id="mitre">
+            <div class="panel-heading">
+              <div><h2>MITRE ATT&amp;CK — Độ phủ phát hiện</h2></div>
+              <span class="panel-tag" id="mitre-summary"><span class="tiny-dot cyan-bg"></span> ĐANG TẢI</span>
+            </div>
+            <div class="mitre-legend">
+              <span><i class="mitre-swatch cap"></i> Có khả năng phát hiện</span>
+              <span><i class="mitre-swatch det"></i> Đã phát hiện (có alert)</span>
+              <span class="mitre-legend-note">Số trong ô = số alert đã khớp kỹ thuật</span>
+            </div>
+            <div class="mitre-matrix" id="mitre-matrix"><div class="empty-row">Đang tải ma trận ATT&amp;CK...</div></div>
+          </section>
+
+          <section class="panel ti-panel" id="threat-intel">
+            <div class="panel-heading">
+              <div><h2>Threat Intelligence</h2></div>
+              <span class="panel-tag" id="ti-summary"><span class="tiny-dot orange-bg"></span> ĐANG TẢI</span>
+            </div>
+            <div class="ti-stat-grid" id="ti-stat-grid"></div>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th>NGUỒN FEED</th><th>LOẠI</th><th>SỐ IOC</th><th>TRẠNG THÁI</th><th>CẬP NHẬT</th></tr></thead>
+                <tbody id="ti-sources-body"><tr><td colspan="5" class="empty-row">Đang tải nguồn TI...</td></tr></tbody>
+              </table>
+            </div>
+            <div class="source-footnote">Nạp/cập nhật feed: chạy <code>python -m detection.threat_intel</code> trên server (hoặc máy có Internet rồi copy <code>rules/ioc.json</code> sang). Thêm IP lab: <code>--lab-ip 10.10.10.100</code>.</div>
+          </section>
+
           <footer class="footer"><span>nexusXDR <i>·</i> Security Operations</span><span>Refresh tự động mỗi 15 giây <i>·</i> <a href="/docs">API docs</a></span></footer>
         </section>
       </main>
@@ -294,6 +325,6 @@
         </table>
       </div>
     </dialog>
-    <script src="/dashboard/dashboard.js?v=20261116" defer></script>
+    <script src="/dashboard/dashboard.js?v=20261210" defer></script>
   </body>
 </html>
