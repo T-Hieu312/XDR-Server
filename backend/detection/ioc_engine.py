@@ -7,6 +7,11 @@ from typing import Any
 IOC_PATH = Path(__file__).resolve().parents[2] / "rules" / "ioc.json"
 DOMAIN_RE = re.compile(r"(?i)(?<![a-z0-9.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\.?")
 IP_TOKEN_RE = re.compile(r"(?<![0-9a-f:.])[0-9a-f:.]{3,}(?![0-9a-f:.])", re.IGNORECASE)
+# A maximal hex run (bounded by a non-hex char on both sides) is a candidate
+# hash. Looking each run up in the indicator set is equivalent to the old
+# per-hash boundary search but independent of the number of known hashes, and it
+# matches any hash length (MD5/SHA1/SHA256/SHA512/SHA3...).
+HASH_TOKEN_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]+(?![0-9a-f])", re.IGNORECASE)
 
 def load_iocs(path: str | Path = IOC_PATH) -> dict[str, set[str]]:
     with Path(path).open(encoding="utf-8") as ioc_file:
@@ -56,6 +61,24 @@ def _string_values(value: Any):
         yield value
 
 
+def _lookup_set(iocs: dict[str, Any], category: str, cache_key: str, strip_dot: bool) -> set[str]:
+    """Casefolded lookup set for a category, built once and cached on the IOC dict.
+
+    ``iocs`` is loaded once and reused for a whole batch of events, so normalising
+    the (potentially huge) indicator list on every event would dominate detection
+    time. Memoising it here keeps per-event matching independent of feed size.
+    """
+    cached = iocs.get(cache_key)
+    if cached is None:
+        cached = {value.casefold().rstrip(".") if strip_dot else value.casefold()
+                  for value in iocs.get(category, ())}
+        try:
+            iocs[cache_key] = cached
+        except TypeError:  # pragma: no cover - iocs is always a plain dict in practice
+            pass
+    return cached
+
+
 def match_iocs(event: dict[str, Any], iocs: dict[str, set[str]]) -> list[dict[str, Any]]:
     raw = event.get("raw") if isinstance(event.get("raw"), dict) else {}
     text = "\n".join(_string_values(raw))
@@ -69,19 +92,27 @@ def match_iocs(event: dict[str, Any], iocs: dict[str, set[str]]) -> list[dict[st
         if find_ip_match(normalized_ip, iocs):
             indicators.add(("ip", normalized_ip))
 
-    known_domains = {value.casefold().rstrip(".") for value in iocs.get("domains", set())}
-    for token in DOMAIN_RE.findall(text):
-        domain = token.casefold().rstrip(".")
-        for known in known_domains:
-            if domain == known or domain.endswith("." + known):
-                indicators.add(("domain", known))
+    # Domain: a token matches if it equals a known indicator or is a subdomain
+    # of one. Checking each parent suffix against the set is O(labels) per token,
+    # so the cost does not grow with the size of the indicator list.
+    known_domains = _lookup_set(iocs, "domains", "_domains_cf", strip_dot=True)
+    if known_domains:
+        for token in DOMAIN_RE.findall(text):
+            labels = token.casefold().rstrip(".").split(".")
+            for start in range(len(labels) - 1):
+                suffix = ".".join(labels[start:])
+                if suffix in known_domains:
+                    indicators.add(("domain", suffix))
 
-    known_hashes = {value.casefold() for value in iocs.get("file_hashes", set())}
-    for known in known_hashes:
-        if re.fullmatch(r"[0-9a-f]+", known) and re.search(
-            rf"(?<![0-9a-f]){re.escape(known)}(?![0-9a-f])", text, re.IGNORECASE
-        ):
-            indicators.add(("hash", known))
+    # Hash: pull hex runs out of the event text and look each up in the indicator
+    # set (O(1) per token) instead of scanning the text once per known hash, so a
+    # large feed does not slow per-event detection.
+    known_hashes = _lookup_set(iocs, "file_hashes", "_hashes_cf", strip_dot=False)
+    if known_hashes:
+        for token in HASH_TOKEN_RE.findall(text):
+            candidate = token.casefold()
+            if candidate in known_hashes:
+                indicators.add(("hash", candidate))
     return [_ioc_rule(kind, indicator) for kind, indicator in sorted(indicators)]
 
 
