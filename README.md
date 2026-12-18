@@ -1,6 +1,7 @@
 # Nền tảng XDR và EDR
 
 XDR là API và dashboard giám sát, tiếp nhận sự kiện, tạo cảnh báo và gom cảnh báo thành incident. EDR hỗ trợ agent Windows đọc Sysmon và agent Ubuntu/Linux đọc auditd, auth log cùng Apache logs rồi gửi theo lô về XDR.
+link repo EDR: https://github.com/T-Hieu312/EDR-Agent.git
 
 > Đây là prototype phục vụ học tập/lab. API hiện dùng HTTP; không mở trực tiếp ra Internet. Khi triển khai ngoài mạng tin cậy, hãy dùng VPN hoặc reverse proxy có HTTPS, giới hạn nguồn truy cập và bảo vệ các khóa.
 
