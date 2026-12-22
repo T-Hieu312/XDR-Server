@@ -10,10 +10,10 @@ import joblib
 from sklearn.metrics import classification_report, confusion_matrix
 
 from ai.datasets import iter_db_events
-from ai.features import WINDOW_SECONDS, group_windows, parse_timestamp, window_features
+from ai.features import FEATURE_SCHEMA_VERSION, WINDOW_SECONDS, group_windows, parse_timestamp, window_features
 from ai.scenarios import (BENIGN, load_runs, label_windows, near_any_run, scenario_model_path,
                           train_scenario_model)
-from database.database import get_database_path
+from database.database import get_database_path, save_ai_training_windows
 
 
 def _load_events(db_paths: list[Path], ranges: list[tuple[Any, Any]]) -> list[dict[str, Any]]:
@@ -124,11 +124,27 @@ def main() -> None:
         host, start = key
         if key in attack_labels:
             run = attack_labels[key]
-            samples.append({"label": run["scenario"], "group": run["run_id"], "host": host,
-                            "window_start": start, "features": window_features(window_events)})
+            samples.append({
+                "label": run["scenario"],
+                "group": run["run_id"],
+                "run_id": run["run_id"],
+                "host": host,
+                "window_start": start,
+                "window_end": start + timedelta(seconds=WINDOW_SECONDS),
+                "source_event_ids": [str(event["event_id"]) for event in window_events],
+                "features": window_features(window_events),
+            })
         elif any(b0 <= start < b1 for b0, b1 in benign_ranges) and not near_any_run(start, runs, margin):
-            samples.append({"label": BENIGN, "group": "benign", "host": host,
-                            "window_start": start, "features": window_features(window_events)})
+            samples.append({
+                "label": BENIGN,
+                "group": "benign",
+                "run_id": "",
+                "host": host,
+                "window_start": start,
+                "window_end": start + timedelta(seconds=WINDOW_SECONDS),
+                "source_event_ids": [str(event["event_id"]) for event in window_events],
+                "features": window_features(window_events),
+            })
 
     counts: dict[str, int] = {}
     for sample in samples:
@@ -150,9 +166,25 @@ def main() -> None:
     path = args.out or scenario_model_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, path)
+    persisted_samples = [
+        {
+            "host_id": sample["host"],
+            "window_start": sample["window_start"].isoformat(),
+            "window_end": sample["window_end"].isoformat(),
+            "label": sample["label"],
+            "run_id": sample["run_id"],
+            "features": sample["features"],
+            "source_event_ids": sample["source_event_ids"],
+        }
+        for sample in samples
+    ]
+    saved_samples = save_ai_training_windows(
+        "scenario", persisted_samples, FEATURE_SCHEMA_VERSION
+    )
 
     summary = {
         "model_path": str(path), "version": bundle["version"], "windows_per_label": counts,
+        "saved_training_samples": saved_samples, "feature_version": FEATURE_SCHEMA_VERSION,
         "runs_per_scenario": runs_per_scenario, "runs_without_windows": missing,
         "holdout": {k: v for k, v in evaluation.items() if k != "per_scenario"},
         "holdout_per_scenario": {label: {m: round(v, 4) for m, v in stats.items()}

@@ -63,6 +63,7 @@ FEATURE_NAMES = [
     "sqli_count",
     "ids_dos_count",
 ]
+FEATURE_SCHEMA_VERSION = "1"
 
 SHELLS = {"powershell.exe", "pwsh.exe", "cmd.exe", "powershell_ise.exe"}
 LOLBINS = {
