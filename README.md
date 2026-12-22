@@ -268,7 +268,7 @@ Ngoài ra AI còn gọi tên `execution`, `persistence`, `command_and_control` k
    python -m ai.train --since 2026-11-16 --until 2026-11-19 --keep-alerted
    ```
 
-   (Docker: `docker compose exec api python -m ai.train ...`.) Mặc định cửa sổ có alert rule bị loại khỏi baseline; dùng `--keep-alerted` khi đã kiểm tra các alert đó là báo nhầm. Nhiều database: `--db a.sqlite3 b.sqlite3`.
+   (Docker: `docker compose exec api python -m ai.train ...`.) Mặc định cửa sổ có alert rule bị loại khỏi baseline; dùng `--keep-alerted` khi đã kiểm tra các alert đó là báo nhầm. Nhiều database: `--db a.sqlite3 b.sqlite3`. Mỗi lần train thành công, các vector 42 feature và event ID nguồn được lưu/upsert vào bảng `ai_training_windows` của database XDR (`dataset_type=baseline`, `label=benign`).
 2. **Chạy các kịch bản tấn công và ghi giờ (UTC)** vào CSV theo mẫu `rules/attack_runs.example.csv` (`run_id,scenario,host,start,end`). Mỗi kịch bản nên chạy **≥ 10 lần**, cách nhau ≥ 10 phút; `host` là `host_id` trong bảng tài sản (để trống = mọi máy).
 3. **Train tầng 2** (giữ lại khoảng 30% số lượt chạy của mỗi kịch bản để đánh giá, chia **theo lượt** để không rò rỉ):
 
@@ -277,7 +277,7 @@ Ngoài ra AI còn gọi tên `execution`, `persistence`, `command_and_control` k
        --benign-range 2026-11-16 2026-11-19 --report data/ai_scenarios_report.json
    ```
 
-   In ra precision/recall/F1 từng kịch bản, ma trận nhầm lẫn, tỷ lệ phát hiện/báo nhầm trên phần giữ lại, rồi lưu model đã train trên toàn bộ dữ liệu vào `XDR_AI_SCENARIO_MODEL_PATH` (mặc định `data/ai_scenarios.joblib`). Server tự nạp.
+   In ra precision/recall/F1 từng kịch bản, ma trận nhầm lẫn, tỷ lệ phát hiện/báo nhầm trên phần giữ lại, rồi lưu model đã train trên toàn bộ dữ liệu vào `XDR_AI_SCENARIO_MODEL_PATH` (mặc định `data/ai_scenarios.joblib`). Các feature và nhãn/run tương ứng cũng được lưu/upsert vào `ai_training_windows` (`dataset_type=scenario`). Server tự nạp model.
 4. **Đánh giá tầng 1** trên dữ liệu không dùng để train, theo từng kịch bản:
 
    ```bash

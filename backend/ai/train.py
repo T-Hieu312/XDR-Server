@@ -4,13 +4,14 @@ import argparse
 import json
 import sqlite3
 from collections import defaultdict
+from datetime import timedelta
 from pathlib import Path
 
 from ai.datasets import load_files
 from ai.detector import MIN_TRAINING_WINDOWS, model_path, save_model, train_model
-from ai.features import group_windows, window_features
+from ai.features import FEATURE_SCHEMA_VERSION, WINDOW_SECONDS, group_windows, window_features
 from ai.ranges import cap_per_host, iter_range_events, make_range, parse_range_args, select_windows
-from database.database import get_database_path
+from database.database import get_database_path, save_ai_training_windows
 
 
 def alerted_event_ids(db_path: Path) -> set[str]:
@@ -92,7 +93,20 @@ def main() -> None:
         stats["last"] = start.isoformat()
     dropped = sum(stats["dropped_alerted"] for stats in per_host.values())
 
-    rows = [window_features(window_events) for window_events in windows.values()]
+    rows = []
+    training_samples = []
+    for (host_id, start), window_events in windows.items():
+        features = window_features(window_events)
+        rows.append(features)
+        training_samples.append({
+            "host_id": host_id,
+            "window_start": start.isoformat(),
+            "window_end": (start + timedelta(seconds=WINDOW_SECONDS)).isoformat(),
+            "label": "benign",
+            "features": features,
+            "source_event_ids": [str(event.get("event_id")) for event in window_events
+                                 if event.get("event_id") is not None],
+        })
     try:
         bundle = train_model(rows, target_fpr=args.target_fpr, min_windows=args.min_windows)
     except ValueError as error:
@@ -100,6 +114,9 @@ def main() -> None:
                          "host; keep the EDR agent running longer (Sysmon must be installed).") from error
     bundle["hosts"] = sorted({host for host, _ in windows})
     path = save_model(bundle, args.out or model_path())
+    saved_samples = save_ai_training_windows(
+        "baseline", training_samples, FEATURE_SCHEMA_VERSION
+    )
 
     print("=== AI MODEL TRAINED ===")
     print(json.dumps({
@@ -108,6 +125,8 @@ def main() -> None:
         "events": len(db_events) + len(file_events),
         "ranges": [time_range.describe() for time_range in ranges] or "whole database",
         "training_windows": bundle["training_windows"],
+        "saved_training_samples": saved_samples,
+        "feature_version": FEATURE_SCHEMA_VERSION,
         "dropped_alerted_windows": dropped,
         "hosts": bundle["hosts"],
         "per_host": {host: per_host[host] for host in sorted(per_host)},

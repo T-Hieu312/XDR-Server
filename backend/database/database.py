@@ -1,5 +1,7 @@
 import os
 import json
+import hashlib
+import math
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -31,6 +33,29 @@ def db_session() -> Iterator[sqlite3.Connection]:
             yield connection
     finally:
         connection.close()
+
+
+def _create_ai_training_windows_table(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS ai_training_windows (
+            sample_id TEXT PRIMARY KEY,
+            dataset_type TEXT NOT NULL CHECK (dataset_type IN ('baseline', 'scenario')),
+            host_id TEXT NOT NULL,
+            window_start TEXT NOT NULL,
+            window_end TEXT NOT NULL,
+            label TEXT NOT NULL,
+            run_id TEXT NOT NULL DEFAULT '',
+            feature_version TEXT NOT NULL,
+            features_json TEXT NOT NULL,
+            source_event_ids_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    connection.execute(
+        """CREATE INDEX IF NOT EXISTS idx_ai_training_windows_lookup
+        ON ai_training_windows(dataset_type, label, feature_version, window_start)"""
+    )
 
 
 def init_db() -> None:
@@ -136,6 +161,7 @@ def init_db() -> None:
                 PRIMARY KEY (host_id, window_start)
             )"""
         )
+        _create_ai_training_windows_table(connection)
         connection.execute("CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp)")
 
         # SQLite CREATE TABLE IF NOT EXISTS does not update existing databases.
@@ -158,6 +184,84 @@ def init_db() -> None:
             VALUES ('system-auto', 'system-auto', 'x', 'x', 'admin', 0, ?, ?)""",
             (now, now),
         )
+
+
+def save_ai_training_windows(
+    dataset_type: str,
+    samples: list[dict[str, Any]],
+    feature_version: str,
+) -> int:
+    """Persist the exact feature samples used by a training run."""
+    from ai.features import FEATURE_NAMES
+
+    if dataset_type not in {"baseline", "scenario"}:
+        raise ValueError(f"Unsupported AI training dataset type: {dataset_type}")
+    if not feature_version.strip():
+        raise ValueError("AI feature version must not be empty")
+
+    now = datetime.now(timezone.utc).isoformat()
+    rows = []
+    for sample in samples:
+        features = sample.get("features")
+        if not isinstance(features, dict) or set(features) != set(FEATURE_NAMES):
+            raise ValueError("AI training sample must contain the complete current feature set")
+        normalized_features: dict[str, float] = {}
+        for name in FEATURE_NAMES:
+            value = features[name]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"AI training feature {name!r} must be a finite number")
+            normalized_features[name] = float(value)
+
+        host_id = str(sample.get("host_id") or "").strip()
+        label = str(sample.get("label") or "").strip()
+        window_start = str(sample.get("window_start") or "").strip()
+        window_end = str(sample.get("window_end") or "").strip()
+        if not host_id or not label or not window_start or not window_end:
+            raise ValueError("AI training sample requires host, label, window_start, and window_end")
+        run_id = str(sample.get("run_id") or "")
+        source_event_ids = sample.get("source_event_ids", [])
+        if not isinstance(source_event_ids, list):
+            raise ValueError("AI training sample source_event_ids must be a list")
+
+        identity = json.dumps(
+            [dataset_type, host_id, window_start, label, run_id, feature_version],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        sample_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        rows.append(
+            (
+                sample_id,
+                dataset_type,
+                host_id,
+                window_start,
+                window_end,
+                label,
+                run_id,
+                feature_version,
+                json.dumps(normalized_features, separators=(",", ":"), sort_keys=True),
+                json.dumps([str(event_id) for event_id in source_event_ids], separators=(",", ":")),
+                now,
+                now,
+            )
+        )
+
+    with db_session() as connection:
+        _create_ai_training_windows_table(connection)
+        connection.executemany(
+            """INSERT INTO ai_training_windows
+            (sample_id, dataset_type, host_id, window_start, window_end, label, run_id,
+             feature_version, features_json, source_event_ids_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(sample_id) DO UPDATE SET
+                window_end = excluded.window_end,
+                features_json = excluded.features_json,
+                source_event_ids_json = excluded.source_event_ids_json,
+                updated_at = excluded.updated_at""",
+            rows,
+        )
+    return len(rows)
+
 
 def _event_dict(row: sqlite3.Row) -> dict[str, Any]:
     event = dict(row)
