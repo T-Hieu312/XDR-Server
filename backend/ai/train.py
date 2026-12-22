@@ -104,7 +104,8 @@ def main() -> None:
             "window_end": (start + timedelta(seconds=WINDOW_SECONDS)).isoformat(),
             "label": "benign",
             "features": features,
-            "source_event_ids": [str(event["event_id"]) for event in window_events],
+            "source_event_ids": [str(event.get("event_id")) for event in window_events
+                                 if event.get("event_id") is not None],
         })
     try:
         bundle = train_model(rows, target_fpr=args.target_fpr, min_windows=args.min_windows)
